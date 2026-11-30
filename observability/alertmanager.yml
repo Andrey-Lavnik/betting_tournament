@@ -1,0 +1,18 @@
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: local-webhook-placeholder
+  group_by: [alertname, severity]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 4h
+  routes:
+    - matchers: [severity="critical"]
+      receiver: local-webhook-placeholder
+
+receivers:
+  - name: local-webhook-placeholder
+    webhook_configs:
+      - url: http://127.0.0.1:9999/alerts
+        send_resolved: true

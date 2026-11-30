@@ -1,0 +1,74 @@
+groups:
+  - name: betting-tournament-slo
+    rules:
+      - alert: LeaderboardLatencyWarning
+        expr: histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket{route="/leaderboard"}[5m])) by (le)) > 0.05
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Leaderboard p99 exceeds 50ms", description: "Check Redis hit ratio, MV age and PostgreSQL query plans." }
+      - alert: LeaderboardLatencyCritical
+        expr: histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket{route="/leaderboard"}[2m])) by (le)) > 0.2
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "Leaderboard p99 exceeds 200ms" }
+      - alert: SettledHandlerLatencyWarning
+        expr: histogram_quantile(0.99, sum(rate(consumer_handler_duration_seconds_bucket{event_type="bet.settled"}[5m])) by (le)) > 0.1
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "bet.settled handler p99 exceeds 100ms" }
+      - alert: ConsumerLagWarning
+        expr: sum(queue_messages_ready{queue="scoring.bets.settled"}) > 5000
+        for: 60s
+        labels: { severity: warning }
+        annotations: { summary: "Scoring consumer lag exceeds 5000 messages" }
+      - alert: ConsumerLagCritical
+        expr: sum(queue_messages_ready{queue="scoring.bets.settled"}) > 20000
+        for: 30s
+        labels: { severity: critical }
+        annotations: { summary: "Scoring consumer lag exceeds 20000 messages" }
+      - alert: PendingRollbackWarning
+        expr: pending_rollback_oldest_seconds > 300
+        for: 1m
+        labels: { severity: warning }
+        annotations: { summary: "Oldest pending rollback exceeds five minutes" }
+      - alert: PendingRollbackCritical
+        expr: pending_rollback_oldest_seconds > 900
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "Oldest pending rollback exceeds fifteen minutes" }
+      - alert: DeadLetterWarning
+        expr: sum(increase(dlq_messages_total[5m])) > 0
+        for: 0s
+        labels: { severity: warning }
+        annotations: { summary: "Messages were sent to the DLQ" }
+      - alert: DeadLetterCritical
+        expr: sum(rate(dlq_messages_total[1m])) > 0.1667
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "DLQ rate exceeds ten messages per minute" }
+      - alert: MaterializedViewAgeWarning
+        expr: mv_refresh_age_seconds > 60
+        for: 1m
+        labels: { severity: warning }
+        annotations: { summary: "Leaderboard MV is older than 60 seconds" }
+      - alert: MaterializedViewAgeCritical
+        expr: mv_refresh_age_seconds > 180
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "Leaderboard MV is older than 180 seconds" }
+      - alert: RedisUnavailableWarning
+        expr: redis_available == 0
+        for: 30s
+        labels: { severity: warning }
+        annotations: { summary: "Redis unavailable; leaderboard is using MV fallback" }
+      - alert: RedisUnavailableCritical
+        expr: redis_available == 0
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: "Redis has been unavailable for five minutes" }
+
+      - alert: DatabasePoolWaiting
+        expr: db_pool_connections{state="waiting"} > 5
+        for: 2m
+        labels: { severity: warning }
+        annotations: { summary: "More than five requests are waiting for a PostgreSQL connection" }

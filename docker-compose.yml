@@ -1,0 +1,131 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: scoring
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres_dev
+      SCORING_APP_PASSWORD: scoring_app_dev
+      MV_REFRESH_PASSWORD: mv_refresher_dev
+    ports: ["5432:5432"]
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init/01-roles.sh:/docker-entrypoint-initdb.d/01-roles.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d scoring"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: scoring
+      RABBITMQ_DEFAULT_PASS: scoring_dev
+    ports: ["5672:5672", "15672:15672"]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build:
+      context: .
+      target: dev
+    environment:
+      NODE_ENV: development
+      PORT: 3000
+      CONSUMER_COUNT: 2
+      LOG_LEVEL: info
+      INSTANCE_ID: scoring-1
+      DATABASE_URL: postgresql://scoring_app:scoring_app_dev@postgres:5432/scoring
+      MV_REFRESH_DATABASE_URL: postgresql://mv_refresher:mv_refresher_dev@postgres:5432/scoring
+      RABBITMQ_URL: amqp://scoring:scoring_dev@rabbitmq:5672
+      RABBITMQ_MANAGEMENT_URL: http://rabbitmq:15672
+      RABBITMQ_USER: scoring
+      RABBITMQ_PASSWORD: scoring_dev
+      REDIS_ENABLED: "true"
+      REDIS_URL: redis://redis:6379
+      EXCHANGE_RATES_FILE: ./config/exchange-rates.yaml
+    ports: ["3000:3000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  test:
+    profiles: ["test"]
+    build:
+      context: .
+      target: dev
+    command: ["sh", "-c", "npm test && npm run test:integration"]
+    environment:
+      NODE_ENV: test
+      PORT: 3000
+      CONSUMER_COUNT: 1
+      LOG_LEVEL: info
+      INSTANCE_ID: scoring-test
+      DATABASE_URL: postgresql://scoring_app:scoring_app_dev@postgres:5432/scoring_test
+      MV_REFRESH_DATABASE_URL: postgresql://mv_refresher:mv_refresher_dev@postgres:5432/scoring_test
+      DB_POOL_MAX: 5
+      RABBITMQ_URL: amqp://scoring:scoring_dev@rabbitmq:5672
+      RABBITMQ_MANAGEMENT_URL: http://rabbitmq:15672
+      RABBITMQ_USER: scoring
+      RABBITMQ_PASSWORD: scoring_dev
+      QUEUE_SUFFIX: .test
+      REDIS_ENABLED: "false"
+      REDIS_URL: redis://redis:6379
+      EXCHANGE_RATES_FILE: ./config/exchange-rates.yaml
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-lifecycle
+    ports: ["9090:9090"]
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus_data:/prometheus
+    depends_on: [app]
+
+  grafana:
+    image: grafana/grafana:11.5.2
+    ports: ["3001:3000"]
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    depends_on: [prometheus]
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml"]
+    ports: ["9093:9093"]
+    volumes:
+      - ./observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+
+volumes:
+  postgres_data:
+  prometheus_data:
+  grafana_data:
