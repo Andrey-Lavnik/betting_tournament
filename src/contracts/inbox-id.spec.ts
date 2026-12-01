@@ -20,7 +20,12 @@ describe('inbox ids', () => {
     expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   });
 
-  it('keeps an explicit rollback eventId', () => {
-    expect(rollbackInboxId({ betId, eventId })).toBe(eventId);
+  it('derives a rollback id from eventId so it cannot collide with settlement', () => {
+    const rollback = rollbackInboxId({ betId, eventId });
+    expect(rollback).toBe(rollbackInboxId({ betId, eventId }));
+    expect(rollback).not.toBe(eventId);
+    expect(rollback).not.toBe(settledInboxId({ betId, eventId }));
+    expect(rollback).not.toBe(rollbackInboxId({ betId }));
+    expect(rollback).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   });
 });

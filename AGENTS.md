@@ -15,6 +15,7 @@
 - PostgreSQL is the source of truth. `player_ranks` is the leaderboard read model. Redis is a shared L2 cache only.
 - Do not invalidate the leaderboard cache on settlement or rollback; short TTL is intentional.
 - `/debug/publish` must be unavailable in production.
+- Currency codes are 3–10 uppercase letters. `settledAt` without a timezone is UTC. `X-Player-Id` is optional. Leaderboard lag is about 2–4 seconds: one collapsed refresh about 2 seconds after a score change, plus the 2 second cache TTL. The 15 second cron is only the safety net. Default Compose leaves Redis and the metrics stack off; enable them with the `cache` and `observability` profiles.
 
 ## Where to change things
 
@@ -38,7 +39,7 @@
 
 - `DATABASE_URL` is the app DB role. `MV_REFRESH_DATABASE_URL` is the dedicated MV owner role.
 - RabbitMQ exchange `bets` belongs to Betting Engine in production; the service asserts it idempotently and owns `scoring.bets.settled` plus `bets.dlx`/`scoring.bets.dlq`.
-- Refresh runs once at startup and then every 15 seconds. A PostgreSQL advisory lock lets only one replica refresh at a time.
+- Refresh runs once at startup, about 2 seconds after a score change, and every 15 seconds as a safety net. A PostgreSQL advisory lock lets only one replica refresh at a time.
 - `processed_events` retention is 30 days. Replays older than that retention window need a controlled reconciliation/rebuild plan.
-- Redis unavailable: use L1/MV and report degraded. PostgreSQL unavailable: do not claim a fresh leaderboard; the read path eventually returns `503` when cache entries expire.
+- Redis disabled by configuration is not an incident. Redis enabled but unavailable: use L1/MV and report degraded. PostgreSQL unavailable: do not claim a fresh leaderboard; the read path eventually returns `503` when cache entries expire.
 - Never put business behavior inside `scripts/`, `debug`, or observability dashboards.

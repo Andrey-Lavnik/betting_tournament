@@ -7,7 +7,8 @@ import { rollbackInboxId, settledInboxId } from '../contracts/inbox-id';
 import { UnprocessableEventError } from '../common/errors';
 import { MetricsService } from '../observability/metrics.service';
 import { ExchangeRateService } from './exchange-rate.service';
-import { calculateUsdPoints } from './score-calculator';
+import { MaintenanceService } from './maintenance.service';
+import { calculateUsdPoints, formatMoney } from './score-calculator';
 
 export type BetEventOutcome = 'processed' | 'duplicate' | 'pending_rollback' | 'rolled_back_before_settlement';
 
@@ -17,6 +18,7 @@ export class BetEventHandlerService {
     private readonly dataSource: DataSource,
     private readonly exchangeRates: ExchangeRateService,
     private readonly metrics: MetricsService,
+    private readonly maintenance: MaintenanceService,
     private readonly logger: PinoLogger,
   ) { this.logger.setContext(BetEventHandlerService.name); }
 
@@ -25,6 +27,7 @@ export class BetEventHandlerService {
     const inboxId = settledInboxId(event);
     const rate = this.exchangeRates.rateFor(event.currency);
     const pointsUsd = calculateUsdPoints(event.winAmount, rate);
+    const stake = formatMoney(event.stake);
 
     try {
       const outcome = await this.dataSource.transaction(async (manager) => {
@@ -40,11 +43,11 @@ export class BetEventHandlerService {
 
         const inserted = await manager.query(
           `INSERT INTO bet_settlements
-             (bet_id, player_id, settled_event_id, points_usd, status, settled_at)
-           VALUES ($1, $2, $3, $4, 'settled', $5)
+             (bet_id, player_id, settled_event_id, points_usd, stake, status, settled_at)
+           VALUES ($1, $2, $3, $4, $5, 'settled', $6)
            ON CONFLICT (bet_id) DO NOTHING
            RETURNING bet_id`,
-          [event.betId, event.playerId, event.eventId ?? null, pointsUsd, new Date(event.settledAt)],
+          [event.betId, event.playerId, event.eventId ?? null, pointsUsd, stake, new Date(event.settledAt)],
         );
 
         if (inserted.length === 0) {
@@ -61,20 +64,28 @@ export class BetEventHandlerService {
             await manager.query(
               `UPDATE bet_settlements
                SET status = 'rolled_back', settled_event_id = $2, points_usd = $3,
-                   settled_at = $4, updated_at = now()
+                   stake = $4, settled_at = $5, updated_at = now()
                WHERE bet_id = $1`,
-              [event.betId, event.eventId ?? null, pointsUsd, new Date(event.settledAt)],
+              [event.betId, event.eventId ?? null, pointsUsd, stake, new Date(event.settledAt)],
             );
             return 'rolled_back_before_settlement' as const;
           }
-          throw new UnprocessableEventError(`betId ${event.betId} already has a final settlement state (${existing.status}); re-settlement is unsupported`);
+          throw new UnprocessableEventError(
+            `betId ${event.betId} already has a final settlement state (${existing.status}); re-settlement is unsupported`,
+            'resettlement',
+          );
         }
 
         await manager.query(
-          `INSERT INTO player_scores (player_id, total_usd)
-           VALUES ($1, $2)
+          `INSERT INTO player_scores (player_id, total_usd, score_changed_at)
+           VALUES ($1, $2, now())
            ON CONFLICT (player_id) DO UPDATE
              SET total_usd = player_scores.total_usd + EXCLUDED.total_usd,
+                 score_changed_at = CASE
+                   WHEN player_scores.total_usd IS DISTINCT FROM player_scores.total_usd + EXCLUDED.total_usd
+                     THEN now()
+                   ELSE player_scores.score_changed_at
+                 END,
                  updated_at = now()`,
           [event.playerId, pointsUsd],
         );
@@ -82,6 +93,7 @@ export class BetEventHandlerService {
       });
 
       if (outcome === 'processed') {
+        this.maintenance.scheduleLeaderboardRefresh();
         this.metrics.pointsAdded.inc({ currency: event.currency }, Number(pointsUsd));
         this.metrics.settlements.inc({ status: 'settled' });
         this.logger.info({ correlation_id: inboxId, eventId: inboxId, betId: event.betId, playerId: event.playerId, points_usd: pointsUsd }, 'Bet settlement processed');
@@ -143,7 +155,12 @@ export class BetEventHandlerService {
 
         const updatedScores = await manager.query(
           `UPDATE player_scores
-           SET total_usd = total_usd - $2::numeric, updated_at = now()
+           SET total_usd = total_usd - $2::numeric,
+               score_changed_at = CASE
+                 WHEN total_usd IS DISTINCT FROM total_usd - $2::numeric THEN now()
+                 ELSE score_changed_at
+               END,
+               updated_at = now()
            WHERE player_id = $1 AND total_usd >= $2::numeric
            RETURNING player_id`,
           [event.playerId, settlement.points_usd],
@@ -163,6 +180,7 @@ export class BetEventHandlerService {
       });
 
       if (outcome === 'processed') {
+        this.maintenance.scheduleLeaderboardRefresh();
         this.metrics.pointsRolledBack.inc({ reason: event.reason ? 'provided' : 'unspecified' }, Number(rolledBackPoints));
         this.metrics.settlements.inc({ status: 'rolled_back' });
         this.logger.info({ correlation_id: inboxId, eventId: inboxId, betId: event.betId, playerId: event.playerId, points_usd: rolledBackPoints }, 'Bet rollback processed');

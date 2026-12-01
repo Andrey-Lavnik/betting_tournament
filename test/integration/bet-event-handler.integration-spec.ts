@@ -5,6 +5,7 @@ import { Client } from 'pg';
 import { DataSource } from 'typeorm';
 import { DropRedundantSettlementIndex1733000001000 } from '../../src/database/migrations/1733000001000-DropRedundantSettlementIndex';
 import { InitialSchema1733000000000 } from '../../src/database/migrations/1733000000000-InitialSchema';
+import { ScoreOrderAndStake1733000002000 } from '../../src/database/migrations/1733000002000-ScoreOrderAndStake';
 import { LeaderboardService } from '../../src/leaderboard/leaderboard.service';
 import { RedisCacheService } from '../../src/leaderboard/redis-cache.service';
 import { DLQ_QUEUE, SETTLED_QUEUE } from '../../src/messaging/topology';
@@ -13,6 +14,7 @@ import { RabbitMqService } from '../../src/messaging/rabbitmq.service';
 import { MetricsService } from '../../src/observability/metrics.service';
 import { BetEventHandlerService } from '../../src/scoring/bet-event-handler.service';
 import { ExchangeRateService } from '../../src/scoring/exchange-rate.service';
+import { MaintenanceService } from '../../src/scoring/maintenance.service';
 import { BetSettledV1 } from '../../src/contracts/bet-settled.v1.schema';
 import { UnprocessableEventError } from '../../src/common/errors';
 
@@ -37,6 +39,14 @@ function requireComposeEnv(): void {
   if (!process.env.RABBITMQ_URL || !process.env.RABBITMQ_MANAGEMENT_URL) {
     throw new Error('RABBITMQ_URL and RABBITMQ_MANAGEMENT_URL are required');
   }
+}
+
+async function leaderboardFor(dataSource: DataSource): Promise<LeaderboardService> {
+  const metrics = new MetricsService();
+  metrics.onModuleInit();
+  const cache = new RedisCacheService(new ConfigService({ REDIS_ENABLED: false }), metrics, logger);
+  await cache.onModuleInit();
+  return new LeaderboardService(dataSource, cache);
 }
 
 async function refreshRanks(): Promise<void> {
@@ -77,7 +87,7 @@ describe('betting_tournament compose integration', () => {
     dataSource = new DataSource({
       type: 'postgres',
       url: process.env.DATABASE_URL,
-      migrations: [InitialSchema1733000000000, DropRedundantSettlementIndex1733000001000],
+      migrations: [InitialSchema1733000000000, DropRedundantSettlementIndex1733000001000, ScoreOrderAndStake1733000002000],
       migrationsTableName: 'typeorm_migrations',
       migrationsTransactionMode: 'each',
     });
@@ -90,7 +100,8 @@ describe('betting_tournament compose integration', () => {
     rates.onModuleInit();
     const metrics = new MetricsService();
     metrics.onModuleInit();
-    handler = new BetEventHandlerService(dataSource, rates, metrics, logger);
+    const maintenance = { scheduleLeaderboardRefresh: () => undefined } as unknown as MaintenanceService;
+    handler = new BetEventHandlerService(dataSource, rates, metrics, maintenance, logger);
 
     const config = new ConfigService({ CONSUMER_COUNT: 1, RABBITMQ_METRICS_POLL_MS: 60_000 });
     rabbit = new RabbitMqService(config, metrics, logger);
@@ -107,6 +118,10 @@ describe('betting_tournament compose integration', () => {
 
   afterAll(async () => {
     await rabbit?.onModuleDestroy();
+    if (publishChannel) {
+      await publishChannel.deleteQueue(SETTLED_QUEUE).catch(() => undefined);
+      await publishChannel.deleteQueue(DLQ_QUEUE).catch(() => undefined);
+    }
     await publishChannel?.close().catch(() => undefined);
     await publisher?.close().catch(() => undefined);
     if (dataSource?.isInitialized) await dataSource.destroy();
@@ -168,11 +183,12 @@ describe('betting_tournament compose integration', () => {
     }))).toBe('rolled_back_before_settlement');
 
     const settlements = await dataSource.query(
-      'SELECT status, points_usd::text AS points FROM bet_settlements WHERE bet_id = $1',
+      'SELECT status, points_usd::text AS points, stake::text AS stake FROM bet_settlements WHERE bet_id = $1',
       [rollback.betId],
     );
     expect(settlements[0].status).toBe('rolled_back');
     expect(settlements[0].points).toBe('108.0000');
+    expect(settlements[0].stake).toBe('5.0000');
     const scores = await dataSource.query(
       'SELECT count(*)::int AS count FROM player_scores WHERE player_id = $1',
       [rollback.playerId],
@@ -185,11 +201,7 @@ describe('betting_tournament compose integration', () => {
     expect(await handler.handleSettled(settled)).toBe('processed');
     await refreshRanks();
 
-    const metrics = new MetricsService();
-    metrics.onModuleInit();
-    const cache = new RedisCacheService(new ConfigService({ REDIS_ENABLED: false }), metrics, logger);
-    await cache.onModuleInit();
-    const leaderboard = new LeaderboardService(dataSource, cache);
+    const leaderboard = await leaderboardFor(dataSource);
     const result = await leaderboard.getLeaderboard(settled.playerId);
 
     expect(result.top.length).toBeLessThanOrEqual(100);
@@ -229,7 +241,7 @@ describe('betting_tournament compose integration', () => {
       betId: settled.betId,
       playerId: settled.playerId,
       winAmount: '99.00',
-    }))).rejects.toThrow(UnprocessableEventError);
+    }))).rejects.toMatchObject({ reason: 'resettlement' });
 
     const scores = await dataSource.query(
       'SELECT total_usd::text AS points FROM player_scores WHERE player_id = $1',
@@ -301,5 +313,96 @@ describe('betting_tournament compose integration', () => {
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
     expect(dead).not.toBe(false);
+  });
+
+  it('subtracts points when settlement and rollback share one eventId', async () => {
+    const eventId = randomUUID();
+    const settled = settledEvent({ eventId, winAmount: '12.50' });
+    expect(await handler.handleSettled(settled)).toBe('processed');
+    expect(await handler.handleRollback({
+      eventId,
+      betId: settled.betId,
+      playerId: settled.playerId,
+      reason: 'same-event-id',
+    })).toBe('processed');
+
+    const scores = await dataSource.query(
+      'SELECT total_usd::text AS points FROM player_scores WHERE player_id = $1',
+      [settled.playerId],
+    );
+    const inbox = await dataSource.query(
+      'SELECT event_type FROM processed_events WHERE bet_id = $1 ORDER BY event_type',
+      [settled.betId],
+    );
+    expect(scores[0].points).toBe('0.0000');
+    expect(inbox.map((row: { event_type: string }) => row.event_type)).toEqual(['rollback', 'settled']);
+  });
+
+  it('accepts USDT and a settledAt without a timezone, and stores the stake', async () => {
+    const settled = settledEvent({
+      currency: 'USDT',
+      stake: '2.5',
+      winAmount: '4',
+      settledAt: '2026-06-01T12:30:00',
+    });
+    expect(await handler.handleSettled(settled)).toBe('processed');
+    const rows = await dataSource.query(
+      `SELECT points_usd::text AS points, stake::text AS stake, settled_at
+       FROM bet_settlements WHERE bet_id = $1`,
+      [settled.betId],
+    );
+    expect(rows[0].points).toBe('4.0000');
+    expect(rows[0].stake).toBe('2.5000');
+    expect(new Date(rows[0].settled_at).toISOString()).toBe('2026-06-01T12:30:00.000Z');
+  });
+
+  it('keeps a zero score out of the top and gives every zero the same last place', async () => {
+    const winner = settledEvent({ winAmount: '50.00' });
+    const loser = settledEvent({ winAmount: '10.00' });
+    expect(await handler.handleSettled(winner)).toBe('processed');
+    expect(await handler.handleSettled(loser)).toBe('processed');
+    expect(await handler.handleRollback({
+      eventId: randomUUID(),
+      betId: loser.betId,
+      playerId: loser.playerId,
+      reason: 'full-rollback',
+    })).toBe('processed');
+    await refreshRanks();
+
+    const leaderboard = await leaderboardFor(dataSource);
+    const board = await leaderboard.getLeaderboard(loser.playerId);
+    const positive = await dataSource.query(
+      'SELECT count(*)::int AS count FROM player_scores WHERE total_usd > 0',
+    );
+    expect(board.top.find((entry) => entry.playerId === loser.playerId)).toBeUndefined();
+    expect(board.top.every((entry) => Number(entry.points) > 0)).toBe(true);
+    expect(board.me).toEqual(expect.objectContaining({
+      playerId: loser.playerId,
+      points: '0.0000',
+      rank: positive[0].count + 1,
+    }));
+  });
+
+  it('ranks equal positive scores by the time that score was reached', async () => {
+    const earlier = settledEvent({ winAmount: '77.00' });
+    const later = settledEvent({ winAmount: '77.00' });
+    expect(await handler.handleSettled(earlier)).toBe('processed');
+    expect(await handler.handleSettled(later)).toBe('processed');
+    await dataSource.query(
+      `UPDATE player_scores SET score_changed_at = '2026-01-01T00:00:00Z' WHERE player_id = $1`,
+      [earlier.playerId],
+    );
+    await dataSource.query(
+      `UPDATE player_scores SET score_changed_at = '2026-01-02T00:00:00Z' WHERE player_id = $1`,
+      [later.playerId],
+    );
+    await refreshRanks();
+
+    const leaderboard = await leaderboardFor(dataSource);
+    const earlierBoard = await leaderboard.getLeaderboard(earlier.playerId);
+    const laterBoard = await leaderboard.getLeaderboard(later.playerId);
+    expect(earlierBoard.me?.points).toBe('77.0000');
+    expect(laterBoard.me?.points).toBe('77.0000');
+    expect(earlierBoard.me?.rank).toBeLessThan(laterBoard.me?.rank ?? 0);
   });
 });

@@ -31,6 +31,7 @@ services:
       retries: 20
 
   redis:
+    profiles: ["cache"]
     image: redis:7-alpine
     ports: ["6379:6379"]
     healthcheck:
@@ -55,14 +56,13 @@ services:
       RABBITMQ_MANAGEMENT_URL: http://rabbitmq:15672
       RABBITMQ_USER: scoring
       RABBITMQ_PASSWORD: scoring_dev
-      REDIS_ENABLED: "true"
+      REDIS_ENABLED: "${REDIS_ENABLED:-false}"
       REDIS_URL: redis://redis:6379
       EXCHANGE_RATES_FILE: ./config/exchange-rates.yaml
     ports: ["3000:3000"]
     depends_on:
       postgres: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
-      redis: { condition: service_healthy }
 
   test:
     profiles: ["test"]
@@ -90,9 +90,9 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
-      redis: { condition: service_healthy }
 
   prometheus:
+    profiles: ["observability"]
     image: prom/prometheus:v3.2.1
     command:
       - --config.file=/etc/prometheus/prometheus.yml
@@ -106,6 +106,7 @@ services:
     depends_on: [app]
 
   grafana:
+    profiles: ["observability"]
     image: grafana/grafana:11.5.2
     ports: ["3001:3000"]
     environment:
@@ -119,6 +120,7 @@ services:
     depends_on: [prometheus]
 
   alertmanager:
+    profiles: ["observability"]
     image: prom/alertmanager:v0.28.1
     command: ["--config.file=/etc/alertmanager/alertmanager.yml"]
     ports: ["9093:9093"]

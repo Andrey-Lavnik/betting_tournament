@@ -52,17 +52,33 @@ async function main(): Promise<void> {
     await refreshPool.query('REFRESH MATERIALIZED VIEW CONCURRENTLY player_ranks');
     await refreshPool.query(`UPDATE mv_refresh_state SET last_refreshed_at = now() WHERE mv_name = 'player_ranks'`);
 
-    const target = await pool.query(`SELECT player_id, total_usd::text AS score FROM player_scores ORDER BY total_usd DESC, player_id ASC OFFSET $1 LIMIT 1`, [Math.floor(players / 2)]);
+    const target = await pool.query(
+      `SELECT player_id, total_usd::text AS score, score_changed_at
+       FROM player_scores
+       WHERE total_usd > 0
+       ORDER BY total_usd DESC, score_changed_at ASC, player_id ASC
+       OFFSET $1 LIMIT 1`,
+      [Math.floor(players / 2)],
+    );
     const playerId = target.rows[0].player_id as string;
     const score = target.rows[0].score as string;
+    const changedAt = target.rows[0].score_changed_at as Date;
 
-    const baselineTop = await measure(pool, `SELECT player_id, total_usd FROM player_scores ORDER BY total_usd DESC, player_id ASC LIMIT 100`);
-    const baselineRank = await measure(pool, `SELECT 1 + COUNT(*) AS rank FROM player_scores WHERE total_usd > $1 OR (total_usd = $1 AND player_id < $2)`, [score, playerId]);
-    const mvTop = await measure(pool, `SELECT player_id, total_usd, rank FROM player_ranks ORDER BY rank ASC LIMIT 100`);
+    const baselineTop = await measure(pool, `SELECT player_id, total_usd FROM player_scores WHERE total_usd > 0 ORDER BY total_usd DESC, score_changed_at ASC, player_id ASC LIMIT 100`);
+    const baselineRank = await measure(pool, `
+      SELECT 1 + COUNT(*) AS rank
+      FROM player_scores
+      WHERE total_usd > 0
+        AND (
+          total_usd > $1::numeric
+          OR (total_usd = $1::numeric AND score_changed_at < $2)
+          OR (total_usd = $1::numeric AND score_changed_at = $2 AND player_id < $3)
+        )`, [score, changedAt, playerId]);
+    const mvTop = await measure(pool, `SELECT player_id, total_usd, rank FROM player_ranks WHERE total_usd > 0 ORDER BY rank ASC LIMIT 100`);
     const mvRank = await measure(pool, `SELECT player_id, total_usd, rank FROM player_ranks WHERE player_id = $1`, [playerId]);
 
-    const explain = await pool.query(`EXPLAIN (ANALYZE, BUFFERS) SELECT player_id, total_usd FROM player_scores ORDER BY total_usd DESC, player_id ASC LIMIT 100`);
-    const mvExplain = await pool.query(`EXPLAIN (ANALYZE, BUFFERS) SELECT player_id, total_usd, rank FROM player_ranks ORDER BY rank ASC LIMIT 100`);
+    const explain = await pool.query(`EXPLAIN (ANALYZE, BUFFERS) SELECT player_id, total_usd FROM player_scores WHERE total_usd > 0 ORDER BY total_usd DESC, score_changed_at ASC, player_id ASC LIMIT 100`);
+    const mvExplain = await pool.query(`EXPLAIN (ANALYZE, BUFFERS) SELECT player_id, total_usd, rank FROM player_ranks WHERE total_usd > 0 ORDER BY rank ASC LIMIT 100`);
     process.stdout.write(JSON.stringify({
       players,
       repetitions,

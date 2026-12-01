@@ -69,7 +69,10 @@ export class LeaderboardService {
   private async readTop(): Promise<LeaderboardEntry[]> {
     const rows = await this.dataSource.query(
       `SELECT player_id, total_usd::text AS points, rank
-       FROM player_ranks ORDER BY rank ASC LIMIT 100`,
+       FROM player_ranks
+       WHERE total_usd > 0
+       ORDER BY rank ASC
+       LIMIT 100`,
     ) as Array<{ player_id: string; points: string; rank: number }>;
     return rows.map((row) => ({ playerId: row.player_id, points: row.points, rank: Number(row.rank) }));
   }

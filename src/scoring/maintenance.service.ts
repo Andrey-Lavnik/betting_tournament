@@ -6,9 +6,12 @@ import { Pool, PoolClient } from 'pg';
 import { DataSource } from 'typeorm';
 import { MetricsService } from '../observability/metrics.service';
 
+const SCORE_REFRESH_DELAY_MS = 2_000;
+
 @Injectable()
 export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
   private readonly refreshPool: Pool;
+  private pendingRefresh: NodeJS.Timeout | undefined;
 
   constructor(
     config: ConfigService,
@@ -30,7 +33,19 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
+    if (this.pendingRefresh) clearTimeout(this.pendingRefresh);
+    this.pendingRefresh = undefined;
     await this.refreshPool.end();
+  }
+
+  /** One refresh for a burst of score changes. It runs after commit, never inside the bet transaction. */
+  scheduleLeaderboardRefresh(): void {
+    if (this.pendingRefresh) return;
+    this.pendingRefresh = setTimeout(() => {
+      this.pendingRefresh = undefined;
+      void this.refreshLeaderboardView();
+    }, SCORE_REFRESH_DELAY_MS);
+    this.pendingRefresh.unref();
   }
 
   @Cron('*/15 * * * * *')

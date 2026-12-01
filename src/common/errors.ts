@@ -1,7 +1,12 @@
+export type EventRejectionReason = 'contract' | 'resettlement';
+
 export class UnprocessableEventError extends Error {
-  constructor(message: string) {
+  readonly reason: EventRejectionReason;
+
+  constructor(message: string, reason: EventRejectionReason = 'contract') {
     super(message);
     this.name = 'UnprocessableEventError';
+    this.reason = reason;
   }
 }
 

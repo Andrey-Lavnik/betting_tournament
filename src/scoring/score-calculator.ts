@@ -7,3 +7,8 @@ export function calculateUsdPoints(winAmount: number | string, usdRate: string |
     .toDecimalPlaces(4, Decimal.ROUND_HALF_UP)
     .toFixed(4);
 }
+
+/** Stores a contract amount as NUMERIC(20,4) text. */
+export function formatMoney(amount: number | string): string {
+  return new Decimal(String(amount)).toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
+}

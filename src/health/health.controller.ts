@@ -26,12 +26,18 @@ export class HealthController {
     } catch { /* readiness reports dependency failure */ }
 
     const rabbitmq = this.rabbit.isConnected;
-    const redis = this.redis.isHealthy;
+    const redisEnabled = this.redis.isEnabled;
+    const redisHealthy = this.redis.isHealthy;
+    const degraded = redisEnabled && !redisHealthy;
     const criticalReady = postgres && rabbitmq;
     const body = {
-      status: criticalReady ? (redis ? 'ok' : 'degraded') : 'not_ready',
-      degraded: !redis,
-      dependencies: { postgres, rabbitmq, redis },
+      status: criticalReady ? (degraded ? 'degraded' : 'ok') : 'not_ready',
+      degraded,
+      dependencies: {
+        postgres,
+        rabbitmq,
+        redis: redisEnabled ? redisHealthy : 'disabled',
+      },
     };
     reply.code(criticalReady ? 200 : 503);
     return body;

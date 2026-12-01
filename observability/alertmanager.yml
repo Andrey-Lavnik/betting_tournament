@@ -1,3 +1,6 @@
+# Stub receiver. Nothing is delivered: 127.0.0.1:9999 is this container, and nothing listens there.
+# A real deployment would point the webhook at Slack, Telegram, or an email relay.
+# Start this file with the observability profile; it is not part of the default stack.
 global:
   resolve_timeout: 5m
 

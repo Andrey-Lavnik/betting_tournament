@@ -19,7 +19,7 @@ export class ExchangeRateService implements OnModuleInit {
 
     for (const [currency, rawRate] of Object.entries(parsed)) {
       const rate = String(rawRate);
-      if (!/^[A-Z]{3}$/.test(currency) || !/^\d+(\.\d+)?$/.test(rate) || Number(rate) <= 0) {
+      if (!/^[A-Z]{3,10}$/.test(currency) || !/^\d+(\.\d+)?$/.test(rate) || Number(rate) <= 0) {
         throw new Error(`Invalid exchange rate entry: ${currency}=${rate}`);
       }
       this.rates.set(currency, rate);

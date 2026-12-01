@@ -36,6 +36,7 @@ groups:
         for: 1m
         labels: { severity: critical }
         annotations: { summary: "Oldest pending rollback exceeds fifteen minutes" }
+      # The process initializes each dlq_messages_total series at 0, so the first batch is an increase.
       - alert: DeadLetterWarning
         expr: sum(increase(dlq_messages_total[5m])) > 0
         for: 0s

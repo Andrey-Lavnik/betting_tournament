@@ -53,7 +53,7 @@ export class MetricsService implements OnModuleInit {
     this.redisCommandDuration = new Histogram({ name: 'redis_command_duration_seconds', help: 'Redis command duration', labelNames: ['command'], buckets: [0.001, 0.0025, 0.005, 0.01, 0.02, 0.05, 0.1], registers: [this.registry] });
     this.redisCacheRequests = new Counter({ name: 'redis_cache_requests_total', help: 'Cache requests by cache and outcome', labelNames: ['cache', 'result'], registers: [this.registry] });
     this.redisCacheHitRatio = new Gauge({ name: 'redis_cache_hit_ratio', help: 'Cache hit ratio by cache', labelNames: ['cache'], registers: [this.registry] });
-    this.redisAvailable = new Gauge({ name: 'redis_available', help: 'Redis availability (1/0)', registers: [this.registry] });
+    this.redisAvailable = new Gauge({ name: 'redis_available', help: '1 when Redis is usable or disabled by configuration, 0 when enabled but down', registers: [this.registry] });
     this.degraded = new Gauge({ name: 'service_degraded', help: 'Degraded component state (1/0)', labelNames: ['component'], registers: [this.registry] });
     this.dlqMessages = new Counter({ name: 'dlq_messages_total', help: 'Messages routed to the DLQ', labelNames: ['reason'], registers: [this.registry] });
     this.queueReady = new Gauge({ name: 'queue_messages_ready', help: 'RabbitMQ ready messages', labelNames: ['queue'], registers: [this.registry] });
@@ -64,6 +64,10 @@ export class MetricsService implements OnModuleInit {
 
   onModuleInit(): void {
     collectDefaultMetrics({ register: this.registry, prefix: 'process_' });
+    // A series that already exists at 0 makes the first DLQ batch an increase, not a new time series.
+    for (const reason of ['contract', 'resettlement', 'retry_exhausted']) {
+      this.dlqMessages.inc({ reason }, 0);
+    }
   }
 
   recordCache(cache: string, result: 'hit' | 'miss' | 'error'): void {

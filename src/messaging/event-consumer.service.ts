@@ -57,15 +57,19 @@ export class EventConsumerService implements OnModuleInit {
     } catch (error) {
       const correlationId = message.properties.messageId ?? 'unknown';
       if (error instanceof UnprocessableEventError || error instanceof ZodError) {
+        const reason = error instanceof UnprocessableEventError ? error.reason : 'contract';
         this.logger.error({
           correlation_id: correlationId,
           eventId: correlationId,
           routingKey,
+          reason,
           payload: message.content.toString('utf8'),
           err: error,
-        }, 'Contract error; rejecting message to DLQ');
+        }, reason === 'resettlement'
+          ? 'Resettlement is unsupported; rejecting message to DLQ'
+          : 'Contract error; rejecting message to DLQ');
         this.metrics.consumerProcessed.inc({ event_type: eventType, status: 'dlq' });
-        this.metrics.dlqMessages.inc({ reason: 'contract' });
+        this.metrics.dlqMessages.inc({ reason });
         channel.nack(message, false, false);
       } else {
         const deliveryCount = Number(message.properties.headers?.['x-delivery-count'] ?? 0);

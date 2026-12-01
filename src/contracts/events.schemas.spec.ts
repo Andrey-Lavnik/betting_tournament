@@ -34,6 +34,20 @@ describe('event contracts', () => {
     expect(betSettledV1Schema.safeParse({ ...settled, stake: '10.00', winAmount: '25.50' }).success).toBe(true);
   });
 
+  it('accepts currency codes of 3 to 10 letters, including USDT', () => {
+    expect(betSettledV1Schema.safeParse({ ...settled, currency: 'USDT' }).success).toBe(true);
+    expect(betSettledV1Schema.safeParse({ ...settled, currency: 'US' }).success).toBe(false);
+    expect(betSettledV1Schema.safeParse({ ...settled, currency: 'usd' }).success).toBe(false);
+  });
+
+  it('reads a settledAt without a timezone as UTC and keeps an explicit offset', () => {
+    const naive = betSettledV1Schema.parse({ ...settled, settledAt: '2026-01-01T10:00:00' });
+    const offset = betSettledV1Schema.parse({ ...settled, settledAt: '2026-01-01T10:00:00+03:00' });
+    expect(naive.settledAt).toBe('2026-01-01T10:00:00Z');
+    expect(offset.settledAt).toBe('2026-01-01T10:00:00+03:00');
+    expect(betSettledV1Schema.safeParse({ ...settled, settledAt: 'not-a-date' }).success).toBe(false);
+  });
+
   it('accepts a rollback without eventId', () => {
     expect(betRollbackV1Schema.safeParse({ betId: settled.betId, playerId: settled.playerId }).success).toBe(true);
   });

@@ -10,11 +10,13 @@ export function settledInboxId(event: InboxEvent): string {
 }
 
 /**
- * Inbox key for bet.rollback. A missing eventId becomes a UUID derived from betId,
- * distinct from the settlement key so both events can be stored.
+ * Inbox key for bet.rollback. eventId identifies one message, so a rollback never
+ * reuses the settlement key. The same eventId on both events stays two inbox rows.
+ * A repeated rollback of the same message still hashes to the same key.
  */
 export function rollbackInboxId(event: InboxEvent): string {
-  return event.eventId ?? uuidV5(`rollback:${event.betId}`);
+  if (event.eventId) return uuidV5(`rollback-event:${event.eventId}`);
+  return uuidV5(`rollback:${event.betId}`);
 }
 
 function uuidV5(name: string): string {

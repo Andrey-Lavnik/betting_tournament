@@ -23,9 +23,9 @@ export class RedisCacheService implements OnModuleInit, OnModuleDestroy {
   async onModuleInit(): Promise<void> {
     this.enabled = this.config.get<boolean>('REDIS_ENABLED', true);
     if (!this.enabled) {
-      this.metrics.redisAvailable.set(0);
-      this.metrics.degraded.set({ component: 'redis' }, 1);
-      this.logger.warn('Redis cache disabled by configuration; using PostgreSQL materialized view');
+      this.metrics.redisAvailable.set(1);
+      this.metrics.degraded.set({ component: 'redis' }, 0);
+      this.logger.info('Redis cache disabled by configuration; leaderboard uses L1 and the materialized view');
       return;
     }
 
@@ -71,6 +71,10 @@ export class RedisCacheService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  get isEnabled(): boolean {
+    return this.enabled;
+  }
+
   get isHealthy(): boolean {
     return this.enabled && this.client?.status === 'ready' && !this.breaker.isOpen;
   }
@@ -103,7 +107,7 @@ export class RedisCacheService implements OnModuleInit, OnModuleDestroy {
 
   private async redisGet(cacheName: string, key: string): Promise<string | null> {
     if (!this.enabled || !this.client) {
-      this.metrics.recordCache(`l2_${cacheName}`, 'error');
+      if (this.enabled) this.metrics.recordCache(`l2_${cacheName}`, 'error');
       return null;
     }
     const started = process.hrtime.bigint();
